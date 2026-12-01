@@ -57,9 +57,18 @@ rewards last for the current visit, and signing in keeps future work with the
 account. Keep the reward collection on the account page and the level display
 small enough to leave room for the lesson and workshop.
 
+The header avatar opens the account page and sits immediately to the right of
+the theme toggle. Keep the level and XP display separate and noninteractive.
+Use an available sign-in photo by default; an account upload overrides it until
+the learner removes that photo.
+
 The compact level and XP display in the navigation is sufficient as the shared
 summary. Do not repeat it with level bars or next-award panels in the homepage
 workbench. Keep detailed rewards and learning streaks on the account page.
+
+Label the account rewards panel “Progress.” Show the current level, its progress
+bar and the XP remaining to reach the next level. Omit introductory eyebrows,
+definitions of XP and routine explanations of how points work.
 
 Avoid generic readiness labels on untouched lessons, such as "Ready to explore".
 A status label should communicate actual progress or the learner's current
@@ -82,7 +91,10 @@ activity can retry in this visit's memory, with the same event identity, but mus
 not become a persistent browser cache.
 
 Reminder emails are optional and off until the learner explicitly enables them.
-Use the verified account email, selected time zone and reminder hour. Skip a day
+Use one opt-in/out checkbox that saves when changed. Keep the saved time zone and
+reminder hour; an unset zone uses the browser's zone on that explicit change.
+Do not add schedule fields or a separate Save button to the account interface.
+Use the verified account email, saved time zone and reminder hour. Skip a day
 with recorded practice, keep a durable daily delivery claim, and provide a signed
 unsubscribe action that does not require login. A GET link must never change
 consent. Keep course access and shared XP independent of reminder settings.
