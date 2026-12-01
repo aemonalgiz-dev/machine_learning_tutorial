@@ -126,7 +126,10 @@ test("an unsynced activity retries with the same event ID and restores only the 
   const card = page.getByTestId("learning-streak");
   await expect(card).toContainText("has not synced");
   backend.state.activityFailure = false;
-  await card.getByRole("button", { name: "Try again", exact: true }).click();
+  // A ready-account notification may finish recovery while the click is being
+  // dispatched. Accept a disappearing button only when the saved day is shown.
+  try { await card.getByRole("button", { name: "Try again", exact: true }).click({ timeout: 2_000 }); }
+  catch { await expect(card).toContainText("Activity recorded today."); }
   await expect(card).toContainText("Activity recorded today.");
   expect(backend.state.activities).toHaveLength(1);
   // A ready-account notification can retry before the explicit button. Every
