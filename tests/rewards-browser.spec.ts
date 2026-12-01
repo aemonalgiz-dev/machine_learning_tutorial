@@ -43,12 +43,12 @@ test("account restoration recognises prior rewards quietly after the authoritati
     await route.fallback();
   });
   await page.goto("/account#achievements");
-  await expect(page.getByRole("heading", { name: "Your lab journal" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Progress", exact: true })).toBeVisible();
   await expect(page.getByTestId("rewards-chip")).toHaveCount(0);
   await expect(page.getByTestId("reward-celebration")).toHaveCount(0);
   release();
   await waitForAccountReady(page);
-  await expect(page.getByTestId("achievement-journal")).toContainText("120 XP");
+  await expect(page.getByTestId("achievement-journal").getByText("280 XP to level 3", { exact: true })).toBeVisible();
   await expect(page.getByTestId("rewards-chip")).toContainText("Lv 2");
   await expect(page.getByTestId("reward-celebration")).toHaveCount(0);
   await page.getByRole("button", { name: "Earned", exact: true }).click();
@@ -66,13 +66,13 @@ test("a failed first account restoration awards nothing and recovery quietly res
   await expect(page.getByTestId("account-sync")).toHaveAttribute("data-sync-status", "error");
   await expect(page.getByTestId("rewards-chip")).toHaveCount(0);
   await expect(page.getByTestId("reward-celebration")).toHaveCount(0);
-  await expect(page.getByTestId("achievement-journal")).not.toContainText("120 XP");
+  await expect(page.getByTestId("achievement-journal")).not.toContainText("280 XP to level 3");
   const retry = page.getByRole("button", { name: "Sync now", exact: true });
   await expect(retry).toBeVisible();
   unavailable = false;
   await retry.click();
   await waitForAccountReady(page);
-  await expect(page.getByTestId("achievement-journal")).toContainText("120 XP");
+  await expect(page.getByTestId("achievement-journal").getByText("280 XP to level 3", { exact: true })).toBeVisible();
   await expect(page.getByTestId("reward-celebration")).toHaveCount(0);
 });
 
@@ -131,7 +131,7 @@ test("changing accounts clears an active receipt and never carries earned work a
   await expect(page.getByTestId("reward-celebration")).toHaveCount(0);
   await page.getByTestId("account-sync").click();
   await expect(page.getByText("reader-b", { exact: true })).toBeVisible();
-  await expect(page.getByTestId("achievement-journal")).toContainText("0 XP");
+  await expect(page.getByTestId("achievement-journal").getByText("100 XP to level 2", { exact: true })).toBeVisible();
   expect(second.value<{ connected?: unknown }>("journey-progress:workshop-guide:v1")?.connected ?? null).toBeNull();
 });
 

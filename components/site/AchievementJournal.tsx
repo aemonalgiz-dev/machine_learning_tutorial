@@ -3,7 +3,6 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRewards } from "@/lib/rewards/use-rewards";
-import { REWARD_POINTS } from "@/lib/rewards/model";
 import styles from "./Rewards.module.css";
 
 const number = new Intl.NumberFormat("en-US");
@@ -29,40 +28,21 @@ export function AchievementJournal() {
 
   return <section id="achievements" aria-labelledby="achievement-journal-title" className={`journal-panel ${styles.journal}`} data-testid="achievement-journal">
     <div className={styles.journalHeading}>
-      <div><p className="game-eyebrow">Work you have put in</p><h2 id="achievement-journal-title" className="mt-2 text-xl font-semibold">Your lab journal</h2></div>
+      <h2 id="achievement-journal-title" className="text-xl font-semibold">Progress</h2>
       {ready && <span className={styles.awardCount}>{earned} / {rewards.achievements.length} awards</span>}
     </div>
-    {!ready ? <p role="status" className="text-sm text-muted">{accountId && sync === "error" ? "Your saved work could not be opened yet. Use Sync now above to try again." : "Opening your lab journal…"}</p> : <>
+    {!ready ? <p role="status" className="text-sm text-muted">{accountId && sync === "error" ? "Progress could not be loaded. Use Sync now above to try again." : "Loading progress…"}</p> : <>
       <div className={styles.levelSummary}>
         <span className={styles.levelSeal}><span className={styles.smallLabel}>Level</span><strong>{rewards.level}</strong></span>
         <div className={styles.levelDetail}>
-          <div className={styles.levelNumbers}><strong>{number.format(rewards.totalXp)} XP</strong><span>{number.format(rewards.xpToNextLevel)} to level {rewards.level + 1}</span></div>
-          <progress className={styles.progress} max={100} value={rewards.levelProgress} aria-label={`Progress to level ${rewards.level + 1}`} aria-valuetext={`${number.format(rewards.xpIntoLevel)} of ${number.format(rewards.nextLevelXp - rewards.levelStartXp)} XP towards level ${rewards.level + 1}`} />
+          <div className={styles.levelNumbers}><strong>{number.format(rewards.xpToNextLevel)} XP to level {rewards.level + 1}</strong></div>
+          <progress className={styles.progress} max={100} value={rewards.levelProgress} aria-label={`Progress to level ${rewards.level + 1}`} aria-valuetext={`${number.format(rewards.xpIntoLevel)} of ${number.format(rewards.nextLevelXp - rewards.levelStartXp)} XP toward level ${rewards.level + 1}`} />
         </div>
       </div>
-      <p className={styles.journalCopy}>XP is short for experience points. You earn it by working through quizzes and passing coding or workshop checks. Repeating the same activity does not add XP. Botie&apos;s hints give the same credit, and paid extra practice does not change your XP.</p>
-      <p className={styles.saveStatus} data-sync-status={sync}>{accountId ? sync === "error" ? syncMessage ?? "Your work has not saved yet. Keep this tab open while syncing retries." : sync === "saving" ? "Saving your work…" : "Your journal follows the work saved to your account." : "This journal lasts for this visit. Sign in before starting work you want to save."}</p>
+      {accountId && sync === "error" && <p role="status" className={styles.saveStatus} data-sync-status={sync}>{syncMessage ?? "Your work has not saved yet. Keep this tab open while syncing retries."}</p>}
       <dl className={styles.activityCounts}>
         {([["Quiz sets", rewards.counts.quizzes], ["Coding sets", rewards.counts.practice], ["Workshops built", rewards.counts.builds], ["Changed inputs", rewards.counts.transfers]] as const).map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{number.format(count)}</dd></div>)}
       </dl>
-      <details className={styles.countedWork}>
-        <summary>How points work</summary>
-        <table className={styles.pointsTable}>
-          <caption className="sr-only">Points available for course activities</caption>
-          <thead><tr><th scope="col">Activity</th><th scope="col">XP</th></tr></thead>
-          <tbody>{([
-            ["Quiz worked through", REWARD_POINTS.quiz],
-            ["Programming practice group passed", REWARD_POINTS.practice],
-            ["Workshop checks passed", REWARD_POINTS.build],
-            ["Changed-input checks passed", REWARD_POINTS.transfer],
-            ["First checked connection in the controls tutorial", REWARD_POINTS.connection],
-            ["Lesson exercise completion bonus", REWARD_POINTS.lesson],
-            ["Section exercise completion bonus", REWARD_POINTS.section],
-            ["Learning area exercise completion bonus", REWARD_POINTS.area],
-          ] as const).map(([label, xp]) => <tr key={label}><th scope="row">{label}</th><td>{number.format(xp)}</td></tr>)}</tbody>
-        </table>
-        <p className={styles.journalCopy}>A quiz counts once you have worked through every question. A programming group counts when every problem in it passes its checks. The lesson bonus requires all of that lesson&apos;s quiz and programming sections. Section and learning area bonuses require the exercises in every lesson they contain. Workshop checks earn their own points. Using hints does not reduce any of these awards.</p>
-      </details>
       {rewards.nextAchievement && <Link href={rewards.nextAchievement.href} className={styles.nextAward}>
         <span><span className={styles.smallLabel}>Something to work towards</span><strong>{rewards.nextAchievement.title}</strong><span className={styles.nextDescription}>{rewards.nextAchievement.description}</span></span>
         <span className={styles.awardTarget}>{number.format(rewards.nextAchievement.current)} / {number.format(rewards.nextAchievement.target)} <span aria-hidden="true">→</span></span>
@@ -81,7 +61,7 @@ export function AchievementJournal() {
             </div>
           </details>
         </li>)}
-      </ul> : <p className={styles.journalCopy}>{filter === "progress" ? "You have earned every award in this journal. You can revisit the work under \"Earned\"." : "Your first award is still ahead. Open an award under \"All awards\" to see what it asks you to do."}</p>}
+      </ul> : <p className={styles.journalCopy}>{filter === "progress" ? "All awards earned." : "No awards earned yet."}</p>}
       {matching.length > 6 && <button type="button" className={styles.showMore} onClick={() => setShowAll(!showAll)}>{showAll ? "Show fewer awards" : `Show all ${matching.length} awards`}</button>}
       {rewards.milestones.length > 0 && <details className={styles.countedWork}>
         <summary>What counted towards your XP</summary>
