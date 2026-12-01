@@ -5,7 +5,7 @@ import { migrateAccountProgress, onProgressChange, readProgress, receiveProgress
 import { discardLegacyGuestLearning, hasPendingLearnerState, LearnerStorageLimit, listenForLearnerStorage, onLearnerChange, syncLearnerState } from "./learner-state";
 import { FREE_MEMBERSHIP, readMembership, type PracticeMembership } from "./membership";
 
-export interface AccountUser { id: string; name: string; email: string | null }
+export interface AccountUser { id: string; name: string; email: string | null; avatarUrl?: string | null; hasCustomAvatar?: boolean }
 interface AccountState {
   status: "checking" | "ready" | "unavailable";
   enabled: boolean;
@@ -52,6 +52,34 @@ function request(path: string, init?: RequestInit) {
   return fetch(`/account-api/${path}`, {
     ...init, cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(15000),
   });
+}
+
+/** Profile writes belong to the authenticated identity that started them. */
+export async function saveAccountAvatar(image: string | null): Promise<void> {
+  const user = state.user;
+  if (!user || state.status !== "ready" || signingOut) throw new Error("Sign in before changing your photo.");
+  const started = generation;
+  const response = await request("profile/avatar", {
+    method: image === null ? "DELETE" : "PUT",
+    headers: { "Content-Type": "application/json", "X-FitLab-Account": user.id },
+    ...(image === null ? {} : { body: JSON.stringify({ image }) }),
+  });
+  if (stopped || started !== generation || state.user?.id !== user.id || signingOut) {
+    throw new Error("Your account changed. Open your current account to change its photo.");
+  }
+  if (response.status === 401 || response.status === 409) {
+    void refreshAccount();
+    throw new Error("Your session changed. Sign in again before changing your photo.");
+  }
+  if (!response.ok) throw new Error(response.status === 413 ? "That photo is too large. Choose a smaller image." : "Your photo could not be saved. Please try again.");
+  const result = await response.json();
+  if (stopped || started !== generation || state.user?.id !== user.id || signingOut) return;
+  const saved = result.user as AccountUser | undefined;
+  if (!saved || saved.id !== user.id || typeof saved.name !== "string" ||
+      !(saved.avatarUrl === null || typeof saved.avatarUrl === "string") || typeof saved.hasCustomAvatar !== "boolean") {
+    throw new Error("Your photo could not be confirmed. Please refresh your account.");
+  }
+  update({ user: { ...state.user, avatarUrl: saved.avatarUrl, hasCustomAvatar: saved.hasCustomAvatar } });
 }
 
 export function refreshAccount(): Promise<void> {

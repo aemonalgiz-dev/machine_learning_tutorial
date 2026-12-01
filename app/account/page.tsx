@@ -7,6 +7,7 @@ import { JourneyResume } from "@/components/site/JourneyResume";
 import { AchievementJournal } from "@/components/site/AchievementJournal";
 import { LearningStreak } from "@/components/site/LearningStreak";
 import { LearningReminders } from "@/components/site/LearningReminders";
+import { AccountProfilePhoto } from "@/components/site/AccountProfilePhoto";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { refreshAccount, signOut, syncProgress, useAccount } from "@/lib/accounts";
 import { finishedCount, lessonFinished, useProgress } from "@/lib/progress";
@@ -106,7 +107,7 @@ export default function AccountPage() {
     <section aria-label="Account" className="journal-panel space-y-4 p-6">
       {account.status === "checking" && <p role="status">Checking your account…</p>}
       {account.user ? <>
-        <p>{account.status === "ready" ? "Signed in as" : "Reconnecting account for"} <strong>{account.user.name}</strong>{account.user.email && <span className="block break-words text-sm text-muted">{account.user.email}</span>}</p>
+        <AccountProfilePhoto key={account.user.id} user={account.user} ready={account.status === "ready"} />
         <p role="status" className="text-sm text-muted">{account.syncMessage ?? syncLabel}</p>
         <p className="text-sm text-muted">Your work saves automatically while connected and opens when you sign in again.</p>
         <div className="flex flex-wrap gap-3">

@@ -4,6 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { CourseBreadcrumbs } from "@/components/course/CourseBreadcrumbs";
 import { ThemeToggle } from "@/components/site/ThemeToggle";
 import { AccountSync } from "@/components/site/AccountSync";
+import { RewardsChip } from "@/components/site/RewardsChip";
 import { LearningInteractionGuard } from "@/components/site/LearningInteractionGuard";
 import { SupportMessage } from "@/components/site/SupportMessage";
 import { Botie } from "@/components/site/Botie";
@@ -51,15 +52,15 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: restoreTheme }} />
 
         <header className="game-header sticky top-0 z-40 border-b border-line bg-background/95 backdrop-blur">
-          <nav aria-label="Main navigation" className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-5 gap-y-2 px-5 py-3 sm:px-8">
+          <nav aria-label="Main navigation" className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3 sm:gap-x-5 sm:px-8">
             <Link
               href="/"
-              className="flex items-center gap-2 font-mono text-base font-bold tracking-tight text-foreground"
+              className="flex items-center gap-2 font-mono text-sm font-bold tracking-tight text-foreground sm:text-base"
             >
               <Botie size={32} decorative />
               {SITE_NAME}
             </Link>
-            <div className="order-3 flex w-full flex-wrap items-center gap-x-5 gap-y-1 text-sm text-muted sm:order-none sm:w-auto">
+            <div className="order-3 flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted sm:order-none sm:w-auto sm:gap-x-5">
               <Link href="/#course" className="transition hover:text-foreground">
                 Learn
               </Link>
@@ -70,9 +71,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Link href="/practice" className="inline-flex min-h-9 items-center transition hover:text-foreground">Practice</Link>
               <Link href="/about" className="inline-flex min-h-9 items-center transition hover:text-foreground">About</Link>
             </div>
-            <div className="ml-auto flex items-center gap-3">
-              <AccountSync />
+            <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
+              <RewardsChip fallback="" />
               <ThemeToggle />
+              <AccountSync />
             </div>
           </nav>
         </header>

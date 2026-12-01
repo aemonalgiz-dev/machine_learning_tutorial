@@ -6,8 +6,15 @@ const routes: Record<string, string[]> = {
     "auth/login": ["GET"], "auth/register": ["GET"], "auth/callback": ["GET"], "auth/logout": ["POST"],
     billing: ["GET"], "billing/checkout": ["POST"], "billing/portal": ["POST"], "billing/webhook": ["POST"],
     streak: ["GET"], activity: ["POST"], "learning-preferences": ["GET", "PUT"], "reminders/unsubscribe": ["GET", "POST"],
+    "profile/avatar": ["GET", "PUT", "DELETE"],
 };
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+const AVATAR_BYTES = 48 * 1024;
+function avatarUnavailable(responseHeaders: Headers) {
+    const safeHeaders = new Headers(responseHeaders);
+    safeHeaders.set("Content-Type", "application/json");
+    return Response.json({ detail: "Avatar unavailable" }, { status: 502, headers: safeHeaders });
+}
 function unavailable(path: string) {
     if (["auth/login", "auth/register", "auth/callback"].includes(path)) {
         const intent = path === "auth/register" ? "registration" : "sign-in";
@@ -23,6 +30,28 @@ export async function accountProxy(request: NextRequest, context: {
     const path = (await context.params).path.join("/");
     if (!Object.hasOwn(routes, path) || !routes[path].includes(request.method))
         return new Response(null, { status: 404, headers });
+    const avatar = path === "profile/avatar";
+    if (avatar) {
+        // The backend authenticates the session and compares this account with its owner.
+        // Images cannot send X-FitLab-Account, so their URL carries that binding instead.
+        const query = request.nextUrl.searchParams;
+        if (request.method === "GET") {
+            const account = query.get("account"), version = query.get("v");
+            if (query.getAll("account").length !== 1 || !account || account.length > 64
+                || query.getAll("v").length > 1 || (version !== null && !/^[a-zA-Z0-9_-]{1,128}$/.test(version))
+                || [...query.keys()].some(key => key !== "account" && key !== "v"))
+                return Response.json({ detail: "Invalid avatar request" }, { status: 400, headers });
+        } else {
+            if (request.headers.get("origin") !== request.nextUrl.origin)
+                return Response.json({ detail: "Origin refused" }, { status: 403, headers });
+            if (!request.headers.get("x-fitlab-account")?.trim())
+                return Response.json({ detail: "Account required" }, { status: 409, headers });
+            if (request.method === "PUT" && request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json")
+                return Response.json({ detail: "Use a JSON avatar upload" }, { status: 415, headers });
+            if (query.size)
+                return Response.json({ detail: "Invalid avatar request" }, { status: 400, headers });
+        }
+    }
     if (path === "reminders/unsubscribe" && request.nextUrl.search.length > 4096)
         return new Response(null, { status: 413, headers });
     const base = process.env.OOP_ML_ACCOUNTS_URL?.trim();
@@ -101,14 +130,56 @@ export async function accountProxy(request: NextRequest, context: {
             return response;
         }
         const resultHeaders = new Headers(headers);
-        for (const name of ["content-type", "location"]) {
+        if (avatar) {
+            resultHeaders.set("Cache-Control", "private, no-store");
+            resultHeaders.set("X-Content-Type-Options", "nosniff");
+            resultHeaders.set("Cross-Origin-Resource-Policy", "same-origin");
+            resultHeaders.set("Vary", "Cookie");
+            // A profile image endpoint never redirects to a provider or a client-supplied URL.
+            if (upstream.status >= 300 && upstream.status < 400) {
+                await upstream.body?.cancel();
+                return avatarUnavailable(resultHeaders);
+            }
+            if (request.method === "GET" && upstream.status === 200 && upstream.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "image/jpeg") {
+                await upstream.body?.cancel();
+                return avatarUnavailable(resultHeaders);
+            }
+        }
+        for (const name of avatar ? ["content-type"] : ["content-type", "location"]) {
             const value = upstream.headers.get(name);
             if (value)
                 resultHeaders.set(name, value);
         }
+        let resultBody = upstream.body;
+        if (avatar && request.method === "GET" && upstream.status === 200) {
+            // Uploads are decoded and reencoded by the backend. Keep that stored-image
+            // limit here too, including responses without a Content-Length header.
+            const chunks: Uint8Array[] = [];
+            const reader = resultBody?.getReader();
+            let size = 0;
+            if (reader) while (true) {
+                const chunk = await reader.read();
+                if (chunk.done) break;
+                size += chunk.value.length;
+                if (size > AVATAR_BYTES) {
+                    await reader.cancel();
+                    return avatarUnavailable(resultHeaders);
+                }
+                chunks.push(chunk.value);
+            }
+            if (!size)
+                return avatarUnavailable(resultHeaders);
+            const image = new Uint8Array(size);
+            let offset = 0;
+            for (const chunk of chunks) {
+                image.set(chunk, offset);
+                offset += chunk.length;
+            }
+            resultBody = new Response(image).body;
+        }
         if (!unsubscribe) for (const cookie of upstream.headers.getSetCookie())
             resultHeaders.append("set-cookie", cookie);
-        return new Response(upstream.body, { status: upstream.status, headers: resultHeaders });
+        return new Response(resultBody, { status: upstream.status, headers: resultHeaders });
     }
     catch {
         return unavailable(path);
