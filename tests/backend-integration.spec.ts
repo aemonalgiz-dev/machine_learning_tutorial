@@ -18,8 +18,11 @@ import { FREE_MEMBERSHIP } from "../lib/membership";
 const root = path.resolve(process.env.FITLAB_BACKEND_PATH ?? "../backend");
 const python = process.env.FITLAB_BACKEND_PYTHON ?? path.join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 const harness = path.join(root, "tests", "proxy_harness.py");
-const origin = "http://localhost:3000";
+// A logical HTTPS origin exercises secure cookies and reminder readiness. Only
+// the disposable backend is contacted, over its random loopback HTTP port.
+const origin = "https://perceptron-proxy.example.test";
 const providerOrigin = "https://fitlab-cognito-test.example.test";
+const isolatedEnvironment = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("FITLAB_") && !key.startsWith("AWS_"))), NODE_ENV: "test" as const };
 let service: ChildProcessWithoutNullStreams;
 let previous: string | undefined;
 let backend = "";
@@ -31,7 +34,7 @@ test.describe("real account backend through the website proxy", () => {
     previous = process.env.OOP_ML_ACCOUNTS_URL;
     service = spawn(python, [harness, "--site-origin", origin], {
       cwd: root, windowsHide: true, stdio: "pipe",
-      env: { ...process.env, PYTHONUNBUFFERED: "1" },
+      env: { ...isolatedEnvironment, PYTHONUNBUFFERED: "1" },
     });
     // This process has test-only credentials and a disposable database.
     let diagnostics = "";
@@ -100,7 +103,7 @@ test.describe("real account backend through the website proxy", () => {
       expect(authorize.searchParams.get("nonce")).toBeTruthy();
       expect(authorize.searchParams.get("state")).toBeTruthy();
       expect(authorize.searchParams.get("prompt")).toBe("login");
-      expect(login.headers.getSetCookie().some(cookie => cookie.startsWith("fitlab_oauth=") && /HttpOnly/i.test(cookie))).toBe(true);
+      expect(login.headers.getSetCookie().some(cookie => cookie.startsWith("__Host-fitlab_oauth=") && /HttpOnly/i.test(cookie) && /Secure/i.test(cookie))).toBe(true);
       return authorize;
     }
     async function completeAuthorization(authorize: URL, subject: string) {
@@ -123,6 +126,7 @@ test.describe("real account backend through the website proxy", () => {
       const complete = await completeAuthorization(authorize, subject);
       expect(complete.status).toBe(303);
       expect(complete.headers.get("location")).toBe(`${origin}/account`);
+      expect(complete.headers.getSetCookie().some(cookie => cookie.startsWith("__Host-fitlab_session=") && /HttpOnly/i.test(cookie) && /Secure/i.test(cookie))).toBe(true);
       const session = await request("GET", "session");
       const result = await session.json();
       expect(result.enabled).toBe(true);
@@ -250,5 +254,117 @@ test.describe("real account backend through the website proxy", () => {
     expect((await one.request("POST", "auth/logout")).status).toBe(200);
     expect((await one.request("GET", "learner-state")).status).toBe(401);
     expect((await two.request("GET", "learner-state")).status).toBe(200);
+  });
+
+  test("actual activity receipts credit one day, survive sign-in and remain account-owned", async () => {
+    const learner = device(), guest = device();
+    expect((await guest.request("GET", "streak")).status).toBe(401);
+    const owner = await learner.signIn("streak-learner");
+    const before = await learner.request("GET", "streak");
+    expect(before.headers.get("cache-control")).toBe("no-store");
+    expect(await before.json()).toMatchObject({ account: owner, streak: { currentDays: 0, longestDays: 0, activeToday: false, lastActiveDate: null } });
+    // Restoring a completed item must not manufacture a practice receipt.
+    expect((await learner.request("PUT", "progress", { done: { "/primers/statistics": ["questions-on-sections-1-to-5"] } })).status).toBe(200);
+    expect((await (await learner.request("GET", "streak")).json()).streak.currentDays).toBe(0);
+    const event = { eventId: randomUUID(), kind: "quiz", activityId: "quiz:/primers/statistics:questions-on-sections-1-to-5", timezone: "UTC" };
+    const first = await learner.request("POST", "activity", event);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const accepted = await first.json();
+    expect(accepted).toMatchObject({ account: owner, credited: true, streak: { currentDays: 1, longestDays: 1, activeToday: true, timezone: "UTC" } });
+    expect(accepted.streak.recentDays.filter((day: { active: boolean }) => day.active)).toEqual([{ date: accepted.streak.today, active: true }]);
+    expect((await (await learner.request("POST", "activity", event)).json()).credited).toBe(false);
+    for (const kind of ["code", "workshop"]) {
+      const extra = await learner.request("POST", "activity", { ...event, eventId: randomUUID(), kind });
+      expect(extra.status).toBe(200);
+      expect(await extra.json()).toMatchObject({ credited: false, streak: { currentDays: 1, longestDays: 1 } });
+    }
+    expect((await learner.request("POST", "activity", { ...event, kind: "code" })).status).toBe(409);
+    expect((await learner.request("POST", "activity", { ...event, eventId: randomUUID() }, { Origin: "https://unrelated.example.test" })).status).toBe(403);
+    expect((await learner.request("POST", "auth/logout")).status).toBe(200);
+    expect((await learner.request("GET", "streak")).status).toBe(401);
+    const returning = device();
+    expect(await returning.signIn("streak-learner")).toBe(owner);
+    expect(await (await returning.request("GET", "streak")).json()).toMatchObject({ account: owner, streak: { currentDays: 1, activeToday: true } });
+    const other = device();
+    await other.signIn("bob");
+    expect((await (await other.request("GET", "streak")).json()).streak.currentDays).toBe(0);
+    expect((await other.request("GET", "streak", undefined, { "X-FitLab-Account": owner! })).status).toBe(409);
+    expect((await other.request("POST", "activity", { ...event, eventId: randomUUID() }, { "X-FitLab-Account": owner! })).status).toBe(409);
+  });
+
+  test("explicit reminder choices persist through the real service and reject invalid or stale writes", async () => {
+    const learner = device(), guest = device();
+    expect((await guest.request("GET", "learning-preferences")).status).toBe(401);
+    const owner = await learner.signIn("reminder-learner");
+    const defaults = await learner.request("GET", "learning-preferences");
+    expect(defaults.headers.get("cache-control")).toBe("no-store");
+    expect(await defaults.json()).toEqual({ account: owner, preferences: {
+      remindersEnabled: false, timezone: "UTC", timezoneSet: false, reminderHour: 18, emailVerified: true, deliveryAvailable: true,
+    } });
+    const choice = { remindersEnabled: true, timezone: "America/Chicago", reminderHour: 9 };
+    const enabled = await learner.request("PUT", "learning-preferences", choice);
+    expect(enabled.status).toBe(200);
+    expect(enabled.headers.get("cache-control")).toBe("no-store");
+    expect(await enabled.json()).toMatchObject({ account: owner, preferences: { ...choice, timezoneSet: true } });
+    expect((await learner.request("PUT", "learning-preferences", { ...choice, reminderHour: 24 })).status).toBe(422);
+    expect((await learner.request("PUT", "learning-preferences", { ...choice, remindersEnabled: false }, { Origin: "https://unrelated.example.test" })).status).toBe(403);
+    expect((await learner.request("POST", "auth/logout")).status).toBe(200);
+    const returning = device();
+    expect(await returning.signIn("reminder-learner")).toBe(owner);
+    expect(await (await returning.request("GET", "learning-preferences")).json()).toMatchObject({ account: owner, preferences: choice });
+    const other = device();
+    await other.signIn("bob");
+    expect((await other.request("PUT", "learning-preferences", choice, { "X-FitLab-Account": owner! })).status).toBe(409);
+    expect((await (await other.request("GET", "learning-preferences")).json()).preferences.remindersEnabled).toBe(false);
+    expect((await returning.request("PUT", "learning-preferences", { ...choice, remindersEnabled: false })).status).toBe(200);
+    const afterOptOut = device();
+    await afterOptOut.signIn("reminder-learner");
+    expect(await (await afterOptOut.request("GET", "learning-preferences")).json()).toMatchObject({ account: owner, preferences: { ...choice, remindersEnabled: false } });
+  });
+
+  test("signed unsubscribe links inspect without changes, then disable only their current consent", async () => {
+    const learner = device();
+    const owner = await learner.signIn("unsubscribe-learner");
+    const choice = { remindersEnabled: true, timezone: "UTC", reminderHour: 18 };
+    expect((await learner.request("PUT", "learning-preferences", choice)).status).toBe(200);
+    async function tokenFor(version: number) {
+      // Mint only a synthetic capability using the application's real signer.
+      // No test endpoint, real account or delivery worker is involved.
+      const result = await promisify(execFile)(python, ["-c",
+        "import runpy, sys; from fitlab_backend.reminders import unsubscribe_token; fixture = runpy.run_path(sys.argv[1]); print(unsubscribe_token(fixture['REMINDER_SECRET'], sys.argv[2], int(sys.argv[3])))",
+        harness, owner!, String(version)], { cwd: root, windowsHide: true, env: isolatedEnvironment, timeout: 15_000 });
+      return result.stdout.trim();
+    }
+    async function unsubscribe(method: "GET" | "POST", token: string, body?: string, contentType = "application/x-www-form-urlencoded") {
+      const url = new URL("/account-api/reminders/unsubscribe", origin);
+      url.searchParams.set("token", token);
+      const response = await ({ GET, POST })[method](new NextRequest(url, {
+        method, ...(body === undefined ? {} : { headers: { "content-type": contentType }, body }),
+      }), { params: Promise.resolve({ path: ["reminders", "unsubscribe"] }) });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(response.headers.getSetCookie()).toEqual([]);
+      return response;
+    }
+    const original = await tokenFor(1);
+    const inspection = await unsubscribe("GET", original);
+    expect(inspection.status).toBe(200);
+    expect(await inspection.json()).toEqual({ canUnsubscribe: true });
+    expect((await (await learner.request("GET", "learning-preferences")).json()).preferences.remindersEnabled).toBe(true);
+    expect((await unsubscribe("POST", original, '{"confirm":"unsubscribe"}', "application/json")).status).toBe(400);
+    expect((await (await learner.request("GET", "learning-preferences")).json()).preferences.remindersEnabled).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const confirmed = await unsubscribe("POST", original, "confirm=unsubscribe");
+      expect(confirmed.status).toBe(200);
+      expect(await confirmed.json()).toEqual({ ok: true });
+    }
+    expect((await (await learner.request("GET", "learning-preferences")).json()).preferences.remindersEnabled).toBe(false);
+    expect((await learner.request("PUT", "learning-preferences", choice)).status).toBe(200);
+    expect((await unsubscribe("POST", original, "confirm=unsubscribe")).status).toBe(200);
+    expect((await (await learner.request("GET", "learning-preferences")).json()).preferences.remindersEnabled).toBe(true);
+    const current = await tokenFor(3);
+    expect((await unsubscribe("POST", current, "List-Unsubscribe=One-Click")).status).toBe(200);
+    expect((await (await learner.request("GET", "learning-preferences")).json()).preferences.remindersEnabled).toBe(false);
   });
 });

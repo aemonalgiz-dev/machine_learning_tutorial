@@ -12,7 +12,7 @@ const quiz = statistics.quizzes[0];
 async function openPreferences(page: Page) {
   await page.goto("/account#learning-reminders");
   await waitForAccountReady(page);
-  await expect(page.getByTestId("learning-reminders").getByLabel("Time zone", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("learning-reminders").getByRole("checkbox", { name: "Email me a reminder", exact: true })).toBeVisible();
 }
 async function connectGuide(page: Page) {
   await page.locator('[data-piece="reading"] [data-socket="output"]').click();
@@ -32,7 +32,7 @@ test("guests can build without streak requests, reminder controls or invented da
   await expect(page.getByTestId("learning-restore-guard")).toHaveCount(0);
   await connectGuide(page);
   await page.goto("/account#learning-streak");
-  await expect(page.getByTestId("learning-streak")).toContainText("Sign in to keep a record");
+  await expect(page.getByTestId("learning-streak")).toContainText("Sign in to save your streak.");
   await expect(page.getByTestId("learning-streak").getByText("Current streak", { exact: true })).toHaveCount(0);
   await expect(page.getByTestId("learning-reminders").getByRole("checkbox")).toHaveCount(0);
   expect(requests).toEqual([]);
@@ -47,7 +47,7 @@ test("restored quiz, code and workshop progress adds no past or present learning
   const card = page.getByTestId("learning-streak");
   await expect(card.getByText("No activity recorded today.", { exact: true })).toBeVisible();
   await expect(card.locator("dl").getByText("0", { exact: true })).toBeVisible();
-  await expect(card.getByText(/Last recorded day: October 28, 2026/)).toBeVisible();
+  await expect(card.locator('time[datetime="2026-10-28"]')).toHaveAttribute("aria-label", "October 28, 2026: activity recorded");
   for (const href of [`${statistics.href}#${quiz}`, `${statistics.href}#${statistics.practice[0]}`, "/lab/workshop-guide"]) {
     await page.goto(href); await waitForAccountReady(page);
   }
@@ -169,75 +169,95 @@ test("real Python failure and solution viewing give no day; a passing check does
   await noHabitStorage(page);
 });
 
-test("reminders start off and browser time-zone prefilling never writes before explicit Save", async ({ page }) => {
+test("reminders stay off until the user toggles them, then save defaults and persist", async ({ page }) => {
   const backend = await mockLearningHabits(page, { preferences: { timezone: "UTC", timezoneSet: false } });
   await openPreferences(page);
-  const card = page.getByTestId("learning-reminders");
-  await expect(card.getByRole("checkbox")).not.toBeChecked();
-  await expect(card.getByLabel("Reminder hour")).toHaveValue("18");
-  const browserZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
-  await expect(card.getByLabel("Time zone", { exact: true })).toHaveValue(browserZone);
+  const card = page.getByTestId("learning-reminders"), toggle = card.getByRole("checkbox", { name: "Email me a reminder", exact: true });
+  await expect(toggle).not.toBeChecked();
+  await expect(card.getByLabel("Reminder hour")).toHaveCount(0);
+  await expect(card.getByLabel("Time zone", { exact: true })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Save preferences", exact: true })).toHaveCount(0);
   expect(backend.state.preferenceRequests).toEqual([]);
-  await card.getByRole("checkbox").check();
-  await card.getByLabel("Reminder hour").selectOption("17");
-  await card.getByLabel("Time zone", { exact: true }).fill("Europe/London");
-  await card.getByRole("button", { name: "Save preferences" }).click();
-  await expect(card.getByText("Your reminder preferences are saved.", { exact: true })).toBeVisible();
-  expect(backend.state.preferenceWrites).toEqual([{ remindersEnabled: true, timezone: "Europe/London", reminderHour: 17 }]);
-  await expect(card).toContainText("Email reminders are on.");
-  await expect(card).toContainText("around your chosen hour");
+  const browserZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(card.getByText("Email reminders are on.", { exact: true })).toBeVisible();
+  expect(backend.state.preferenceWrites).toEqual([{ remindersEnabled: true, timezone: browserZone, reminderHour: 18 }]);
   await page.reload(); await waitForAccountReady(page);
-  await expect(card.getByRole("checkbox")).toBeChecked();
-  await expect(card.getByLabel("Reminder hour")).toHaveValue("17");
-  await expect(card.getByLabel("Time zone", { exact: true })).toHaveValue("Europe/London");
+  await expect(toggle).toBeChecked();
   expect(backend.state.preferenceRequests).toHaveLength(1);
   await noHabitStorage(page);
+});
+
+test("toggling reminders preserves a previously saved time zone and hour", async ({ page }) => {
+  const browserZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const savedZone = browserZone === "Europe/London" ? "Asia/Tokyo" : "Europe/London";
+  const backend = await mockLearningHabits(page, { preferences: { timezone: savedZone, timezoneSet: true, reminderHour: 9 } });
+  await openPreferences(page);
+  const toggle = page.getByTestId("learning-reminders").getByRole("checkbox", { name: "Email me a reminder", exact: true });
+  expect(backend.state.preferenceRequests).toEqual([]);
+  await toggle.click(); await expect(toggle).toBeChecked();
+  await toggle.click(); await expect(toggle).not.toBeChecked();
+  await expect.poll(() => backend.state.preferenceWrites).toEqual([
+    { remindersEnabled: true, timezone: savedZone, reminderHour: 9 },
+    { remindersEnabled: false, timezone: savedZone, reminderHour: 9 },
+  ]);
 });
 
 for (const limitation of ["delivery", "verification"] as const) test(`${limitation} must be available before an off reminder can be enabled`, async ({ page }) => {
   const backend = await mockLearningHabits(page, { preferences: limitation === "delivery" ? { deliveryAvailable: false } : { emailVerified: false } });
   await openPreferences(page);
-  const card = page.getByTestId("learning-reminders");
-  await expect(card.getByRole("checkbox")).toBeDisabled();
-  await expect(card.getByRole("checkbox")).not.toBeChecked();
-  await expect(card).toContainText(limitation === "delivery" ? "Email reminders are not available yet" : "A verified account email is required");
-  await card.getByLabel("Time zone", { exact: true }).fill("Asia/Tokyo");
-  await card.getByRole("button", { name: "Save preferences" }).click();
-  await expect(card.getByText("Your reminder preferences are saved.", { exact: true })).toBeVisible();
-  expect(backend.state.preferenceWrites).toEqual([{ remindersEnabled: false, timezone: "Asia/Tokyo", reminderHour: 18 }]);
+  const card = page.getByTestId("learning-reminders"), toggle = card.getByRole("checkbox", { name: "Email me a reminder", exact: true });
+  await expect(toggle).toBeDisabled(); await expect(toggle).not.toBeChecked();
+  expect(backend.state.preferenceRequests).toEqual([]);
 });
 
-test("an existing reminder can always be turned off when delivery and email verification are unavailable", async ({ page }) => {
+test("an existing reminder turns off immediately even when delivery and email verification are unavailable", async ({ page }) => {
   const backend = await mockLearningHabits(page, { preferences: { remindersEnabled: true, deliveryAvailable: false, emailVerified: false } });
   await openPreferences(page);
-  const card = page.getByTestId("learning-reminders");
-  await expect(card.getByRole("checkbox")).toBeChecked();
-  await expect(card.getByRole("checkbox")).toBeEnabled();
-  await card.getByRole("checkbox").uncheck();
-  await card.getByRole("button", { name: "Save preferences" }).click();
-  await expect(card.getByText("Your reminder preferences are saved.", { exact: true })).toBeVisible();
-  expect(backend.state.preferences.remindersEnabled).toBe(false);
-  await expect(card).toContainText("Email reminders are off.");
+  const card = page.getByTestId("learning-reminders"), toggle = card.getByRole("checkbox", { name: "Email me a reminder", exact: true });
+  await expect(toggle).toBeChecked(); await expect(toggle).toBeEnabled();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(card.getByText("Email reminders are off.", { exact: true })).toBeVisible();
+  expect(backend.state.preferenceWrites).toEqual([{ remindersEnabled: false, timezone: "UTC", reminderHour: 18 }]);
 });
 
-test("preference errors retain edits and Save stays disabled during the server write", async ({ page }) => {
-  const backend = await mockLearningHabits(page);
+test("a failed toggle restores the saved choice and can retry without duplicate pending writes", async ({ page }) => {
+  const backend = await mockLearningHabits(page); backend.state.putFailure = true;
   await openPreferences(page);
-  const card = page.getByTestId("learning-reminders");
-  await card.getByLabel("Time zone", { exact: true }).fill("Jupiter/Europa");
-  await card.getByRole("button", { name: "Save preferences" }).click();
-  await expect(card.getByRole("alert")).toContainText("Choose a recognised time zone.");
-  await expect(card.getByLabel("Time zone", { exact: true })).toHaveValue("Jupiter/Europa");
+  const card = page.getByTestId("learning-reminders"), toggle = card.getByRole("checkbox", { name: "Email me a reminder", exact: true });
+  await toggle.click();
+  await expect(card.getByRole("alert")).toContainText("Your preferences could not be saved right now.");
+  await expect(toggle).not.toBeChecked(); await expect(toggle).toBeEnabled();
+  expect(backend.state.preferenceWrites).toEqual([]);
   let release!: () => void;
-  backend.state.delayPut = new Promise<void>(resolve => { release = resolve; });
-  await card.getByLabel("Time zone", { exact: true }).fill("America/Chicago");
-  await expect(card.getByRole("alert")).toHaveCount(0);
-  await card.getByRole("button", { name: "Save preferences" }).click();
-  await expect(card.getByRole("button", { name: "Saving preferences…" })).toBeDisabled();
-  await expect(card.getByLabel("Time zone", { exact: true })).toBeDisabled();
+  backend.state.putFailure = false; backend.state.delayPut = new Promise<void>(resolve => { release = resolve; });
+  await toggle.click();
+  await expect.poll(() => backend.state.preferenceRequests.length).toBe(2);
+  await expect(toggle).toBeDisabled();
+  expect(backend.state.preferences.remindersEnabled).toBe(false);
   release();
-  await expect(card.getByText("Your reminder preferences are saved.", { exact: true })).toBeVisible();
-  expect(backend.state.preferenceWrites).toEqual([{ remindersEnabled: false, timezone: "America/Chicago", reminderHour: 18 }]);
+  await expect(toggle).toBeChecked(); await expect(toggle).toBeEnabled();
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await expect(card.getByText("Email reminders are on.", { exact: true })).toBeVisible();
+  expect(backend.state.preferenceWrites).toEqual([{ remindersEnabled: true, timezone: "UTC", reminderHour: 18 }]);
+});
+
+test("invalid saved preferences do not invent a consent value and can be reloaded", async ({ page }) => {
+  const backend = await mockLearningHabits(page);
+  let invalid = true;
+  await page.route("**/account-api/learning-preferences", route => invalid && route.request().method() === "GET"
+    ? route.fulfill({ json: { account: backend.state.owner, preferences: { ...backend.state.preferences, reminderHour: 24 } } })
+    : route.fallback());
+  await page.goto("/account#learning-reminders"); await waitForAccountReady(page);
+  const card = page.getByTestId("learning-reminders");
+  await expect(card.getByRole("checkbox")).toHaveCount(0);
+  await expect(card.getByRole("status")).toContainText("Your reminder settings could not be read.");
+  expect(backend.state.preferenceRequests).toEqual([]);
+  invalid = false; await card.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(card.getByRole("checkbox", { name: "Email me a reminder", exact: true })).not.toBeChecked();
+  expect(backend.state.preferenceRequests).toEqual([]);
 });
 
 test("failed loading shows a retry and no zero-day placeholders", async ({ page }) => {
@@ -251,43 +271,106 @@ test("failed loading shows a retry and no zero-day placeholders", async ({ page 
   await expect(card.getByText("Current streak", { exact: true })).toBeVisible();
 });
 
-test("a late account A read cannot replace account B's learning days or preferences", async ({ page }) => {
-  const backend = await mockLearningHabits(page, { account: { user: "reader-a" }, activeDates: ["2026-10-29", "2026-10-30"], preferences: { timezone: "Asia/Tokyo" } });
-  let release!: () => void; backend.state.delayStreak = new Promise<void>(resolve => { release = resolve; });
+test("opting out finishes while the initial streak request is still pending", async ({ page }) => {
+  const backend = await mockLearningHabits(page, { preferences: { remindersEnabled: true } });
+  let release!: () => void;
+  backend.state.delayStreak = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await openPreferences(page);
+    const streak = page.getByTestId("learning-streak"), reminders = page.getByTestId("learning-reminders");
+    const toggle = reminders.getByRole("checkbox", { name: "Email me a reminder", exact: true });
+    await expect(streak).toContainText("Loading streak");
+    await expect(toggle).toBeChecked(); await expect(toggle).toBeEnabled();
+    await toggle.click();
+    await expect(reminders.getByText("Email reminders are off.", { exact: true })).toBeVisible();
+    await expect(toggle).not.toBeChecked(); await expect(toggle).toBeEnabled();
+    await expect(streak).toContainText("Loading streak");
+    expect(backend.state.preferenceWrites).toEqual([{ remindersEnabled: false, timezone: "UTC", reminderHour: 18 }]);
+  } finally {
+    release();
+  }
+  await expect(page.getByTestId("learning-streak").getByText("Current streak", { exact: true })).toBeVisible();
+});
+
+test("a streak outage leaves reminder preferences available for opting out", async ({ page }) => {
+  const backend = await mockLearningHabits(page, { preferences: { remindersEnabled: true } });
+  await page.route("**/account-api/streak", route => route.request().method() === "GET"
+    ? route.fulfill({ status: 503, json: { detail: "The streak service is temporarily unavailable." } })
+    : route.fallback());
+  await openPreferences(page);
+  const streak = page.getByTestId("learning-streak"), reminders = page.getByTestId("learning-reminders");
+  await expect(streak.getByRole("status")).toContainText("The streak service is temporarily unavailable.");
+  await expect(streak.getByText("Current streak", { exact: true })).toHaveCount(0);
+  const toggle = reminders.getByRole("checkbox", { name: "Email me a reminder", exact: true });
+  await expect(toggle).toBeChecked(); await expect(toggle).toBeEnabled();
+  await toggle.click(); await expect(toggle).not.toBeChecked();
+  await expect(reminders.getByText("Email reminders are off.", { exact: true })).toBeVisible();
+  expect(backend.state.preferences.remindersEnabled).toBe(false);
+});
+
+for (const status of [503, 404]) test(`a preferences ${status} response does not hide server-recorded streak days`, async ({ page }) => {
+  await mockLearningHabits(page, { activeDates: ["2026-10-29", "2026-10-30"] });
+  await page.route("**/account-api/learning-preferences", route => route.request().method() === "GET"
+    ? route.fulfill({ status, json: { detail: "Reminder preferences are temporarily unavailable." } })
+    : route.fallback());
   await page.goto("/account#learning-streak"); await waitForAccountReady(page);
-  await expect(page.getByTestId("learning-streak")).toContainText("Opening your learning days");
-  await backend.switchAccount({ account: { user: "reader-b" }, preferences: { timezone: "Europe/London" } });
+  const streak = page.getByTestId("learning-streak"), reminders = page.getByTestId("learning-reminders");
+  await expect(streak.getByText("Current streak", { exact: true })).toBeVisible();
+  await expect(streak.getByRole("definition").first()).toHaveText("2 days");
+  await expect(streak).toContainText("Activity recorded today.");
+  await expect(reminders.getByRole("status")).toContainText(status === 404 ? "Email reminder settings are not available yet." : "Reminder preferences are temporarily unavailable.");
+  await expect(reminders.getByRole("checkbox")).toHaveCount(0);
+  await expect(reminders.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
+});
+
+test("a late account A read cannot replace account B's learning days or reminder choice", async ({ page }) => {
+  const backend = await mockLearningHabits(page, { account: { user: "reader-a" }, activeDates: ["2026-10-29", "2026-10-30"], preferences: { remindersEnabled: true, timezone: "Asia/Tokyo" } });
+  const first = backend.state;
+  let release!: () => void, preferencesStarted = false;
+  const delay = new Promise<void>(resolve => { release = resolve; }); first.delayStreak = delay;
+  await page.route("**/account-api/learning-preferences", async route => {
+    if (route.request().method() === "GET" && route.request().headers()["x-fitlab-account"] === "reader-a") {
+      preferencesStarted = true; await delay;
+      return route.fulfill({ json: { account: "reader-a", preferences: first.preferences } });
+    }
+    return route.fallback();
+  });
+  await page.goto("/account#learning-streak"); await waitForAccountReady(page);
+  await expect.poll(() => preferencesStarted).toBe(true);
+  await expect(page.getByTestId("learning-streak")).toContainText("Loading streak");
+  await backend.switchAccount({ account: { user: "reader-b" }, preferences: { remindersEnabled: false, timezone: "Europe/London" } });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.locator('section[aria-label="Account"] strong')).toHaveText("reader-b");
-  await expect(page.getByTestId("learning-reminders").getByLabel("Time zone", { exact: true })).toHaveValue("Europe/London");
-  const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/account-api/streak" && response.request().headers()["x-fitlab-account"] === "reader-a");
-  release();
-  await (await oldResponse).finished();
+  const toggle = page.getByTestId("learning-reminders").getByRole("checkbox", { name: "Email me a reminder", exact: true });
+  await expect(toggle).not.toBeChecked();
+  const oldResponses = ["streak", "learning-preferences"].map(endpoint => page.waitForResponse(response => new URL(response.url()).pathname === `/account-api/${endpoint}` && response.request().headers()["x-fitlab-account"] === "reader-a"));
+  release(); await Promise.all(oldResponses.map(async response => (await response).finished()));
   await page.evaluate(() => new Promise(requestAnimationFrame));
-  await expect(page.getByTestId("learning-streak")).toContainText("Time zone: Europe/London");
-  await expect(page.getByTestId("learning-streak")).not.toContainText("Asia/Tokyo");
+  await expect(page.getByTestId("learning-streak").getByRole("definition").first()).toHaveText("0 days");
+  await expect(page.getByTestId("learning-streak").locator('time[datetime="2026-10-29"]')).toHaveAttribute("aria-label", "October 29, 2026: no activity recorded");
+  await expect(toggle).not.toBeChecked();
   expect(backend.state.preferenceWrites).toEqual([]);
 });
 
-test("a late account A save never changes account B's form or shows A's success message", async ({ page }) => {
+test("a late account A toggle never changes account B's reminder choice or shows A's success", async ({ page }) => {
   const backend = await mockLearningHabits(page, { account: { user: "reader-a" } });
   await openPreferences(page);
-  const card = page.getByTestId("learning-reminders");
+  const card = page.getByTestId("learning-reminders"), toggle = card.getByRole("checkbox", { name: "Email me a reminder", exact: true });
   let release!: () => void; backend.state.delayPut = new Promise<void>(resolve => { release = resolve; });
-  await card.getByLabel("Time zone", { exact: true }).fill("Asia/Tokyo");
-  await card.getByRole("button", { name: "Save preferences" }).click();
+  await toggle.click();
   await expect.poll(() => backend.state.preferenceRequests.length).toBe(1);
-  await backend.switchAccount({ account: { user: "reader-b" }, preferences: { timezone: "Europe/London", reminderHour: 9 } });
+  await backend.switchAccount({ account: { user: "reader-b" }, preferences: { remindersEnabled: false, timezone: "Europe/London", reminderHour: 9 } });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.locator('section[aria-label="Account"] strong')).toHaveText("reader-b");
-  await expect(card.getByLabel("Time zone", { exact: true })).toHaveValue("Europe/London");
+  await expect(toggle).not.toBeChecked(); await expect(toggle).toBeEnabled();
   const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/account-api/learning-preferences" && response.request().method() === "PUT" && response.request().headers()["x-fitlab-account"] === "reader-a");
-  release();
-  await (await oldResponse).finished();
+  release(); await (await oldResponse).finished();
   await page.evaluate(() => new Promise(requestAnimationFrame));
-  await expect(card.getByLabel("Reminder hour")).toHaveValue("9");
-  await expect(card.getByText("Your reminder preferences are saved.", { exact: true })).toHaveCount(0);
+  await expect(toggle).not.toBeChecked();
+  await expect(card.getByText("Email reminders are on.", { exact: true })).toHaveCount(0);
+  await expect(card.getByRole("alert")).toHaveCount(0);
   expect(backend.state.preferenceWrites).toEqual([]);
+  expect(backend.state.preferences).toMatchObject({ remindersEnabled: false, timezone: "Europe/London", reminderHour: 9 });
 });
 
 test("server civil dates stay unchanged across browser time zones and cards fit at 320 pixels", async ({ page }) => {

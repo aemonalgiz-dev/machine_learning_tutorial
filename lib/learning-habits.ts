@@ -23,16 +23,22 @@ export interface LearningPreferences {
   deliveryAvailable: boolean;
 }
 export type LearningPreferenceInput = Pick<LearningPreferences, "remindersEnabled" | "timezone" | "reminderHour">;
+type HabitsStatus = "idle" | "loading" | "ready" | "error" | "unavailable";
 interface HabitsState {
   accountId: string | null;
   ready: boolean;
-  status: "idle" | "loading" | "ready" | "error" | "unavailable";
+  status: HabitsStatus;
   error: string | null;
+  streakStatus: HabitsStatus;
+  streakError: string | null;
+  preferencesStatus: HabitsStatus;
+  preferencesError: string | null;
   streak: LearningStreakSnapshot | null;
   preferences: LearningPreferences | null;
   saving: boolean;
 }
-const initial: HabitsState = { accountId: null, ready: false, status: "idle", error: null, streak: null, preferences: null, saving: false };
+const initial: HabitsState = { accountId: null, ready: false, status: "idle", error: null, streakStatus: "idle", streakError: null,
+  preferencesStatus: "idle", preferencesError: null, streak: null, preferences: null, saving: false };
 let state = initial;
 const listeners = new Set<() => void>();
 let users = 0, generation = 0;
@@ -44,6 +50,16 @@ let stop: (() => void) | null = null;
 type PendingActivity = LearningActivity & { eventId: string; timezone?: string };
 const pending: PendingActivity[] = [];
 const publish = (value: Partial<HabitsState>) => { state = { ...state, ...value }; listeners.forEach(listener => listener()); };
+const settled = (status: HabitsStatus) => status === "ready" || status === "error" || status === "unavailable";
+function publishFeatures(value: Partial<HabitsState>) {
+  const next = { ...state, ...value };
+  // Retain the aggregate fields for existing consumers. Feature-specific UI does
+  // not have to wait for the other endpoint or inherit its failure.
+  const statuses = [next.streakStatus, next.preferencesStatus];
+  const status = (["error", "unavailable", "loading"] as const).find(candidate => statuses.includes(candidate))
+    ?? (statuses.every(item => item === "ready") ? "ready" : "idle");
+  publish({ ...value, ready: state.ready || statuses.every(settled), status, error: next.streakError ?? next.preferencesError });
+}
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const day = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
@@ -72,15 +88,25 @@ function preferencesValue(raw: unknown): LearningPreferences {
 class HabitsUnavailable extends Error {}
 function owns(account: string, started: number) { return generation === started && readAccount().user?.id === account && getProgressAccount() === account; }
 async function request(path: string, account: string, init: RequestInit = {}) {
-  const response = await fetch(`/account-api/${path}`, { ...init, cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(15_000),
-    headers: { "X-FitLab-Account": account, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers } });
-  if (response.status === 404 || response.status === 501) throw new HabitsUnavailable("Streak tracking is not available yet.");
+  const preferences = path === "learning-preferences";
+  const fallback = preferences
+    ? init.method === "PUT" ? "Could not save your reminder settings. Try again." : "Could not load your reminder settings. Try again."
+    : path === "activity" ? "Your learning activity could not sync for your streak. Try again." : "Could not load your streak. Try again.";
+  let response: Response;
+  try {
+    response = await fetch(`/account-api/${path}`, { ...init, cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(15_000),
+      headers: { "X-FitLab-Account": account, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers } });
+  } catch { throw new Error(fallback); }
+  if (response.status === 404 || response.status === 501)
+    throw new HabitsUnavailable(preferences ? "Email reminder settings are not available yet." : "Streak tracking is not available yet.");
   if (!response.ok) {
-    let detail = "Your streak or reminder settings could not sync. Try again.";
+    let detail = fallback;
     try { const body = await response.json(); if (typeof body.detail === "string" && body.detail.length < 300) detail = body.detail; } catch { /* Keep the plain fallback. */ }
     throw new Error(detail);
   }
-  const result = await response.json();
+  let result;
+  try { result = await response.json(); } catch { throw new Error(fallback); }
+  if (!result || typeof result !== "object") throw new Error(fallback);
   if (result.account !== account) throw new Error("Your account changed. Try again.");
   return result;
 }
@@ -90,19 +116,38 @@ export async function refreshLearningHabits(): Promise<void> {
   const owner = account.user.id, started = generation;
   const requestedRevision = revision;
   if (loading && loadingOwner === owner) return loading;
-  publish({ accountId: owner, status: state.streak ? state.status : "loading", error: null });
+  publishFeatures({ accountId: owner, streakStatus: "loading", streakError: null, preferencesStatus: "loading", preferencesError: null });
   loadingOwner = owner;
   let again = false;
   const operation = (async () => {
-    try {
-      const [activity, settings] = await Promise.all([request("streak", owner), request("learning-preferences", owner)]);
-      if (!owns(owner, started)) return;
-      if (requestedRevision !== revision) { again = true; return; }
-      publish({ ready: true, status: "ready", streak: streakValue(activity.streak), preferences: preferencesValue(settings.preferences), error: null });
-    } catch (error) {
-      if (owns(owner, started) && requestedRevision !== revision) { again = true; return; }
-      if (owns(owner, started)) publish({ ready: true, status: error instanceof HabitsUnavailable ? "unavailable" : "error", error: error instanceof Error ? error.message : "Your streak could not sync. Try again." });
-    }
+    const current = () => {
+      if (!owns(owner, started)) return false;
+      if (requestedRevision !== revision) { again = true; return false; }
+      return true;
+    };
+    // Each response validates and publishes independently, including when the
+    // other request is slow or unavailable. AllSettled keeps their shared retry
+    // and revision boundary open until both requests have finished.
+    await Promise.allSettled([
+      (async () => {
+        try {
+          const activity = await request("streak", owner);
+          if (current()) publishFeatures({ streak: streakValue(activity.streak), streakStatus: "ready", streakError: null });
+        } catch (error) {
+          if (current()) publishFeatures({ streakStatus: error instanceof HabitsUnavailable ? "unavailable" : "error",
+            streakError: error instanceof Error ? error.message : "Your streak could not sync. Try again." });
+        }
+      })(),
+      (async () => {
+        try {
+          const settings = await request("learning-preferences", owner);
+          if (current()) publishFeatures({ preferences: preferencesValue(settings.preferences), preferencesStatus: "ready", preferencesError: null });
+        } catch (error) {
+          if (current()) publishFeatures({ preferencesStatus: error instanceof HabitsUnavailable ? "unavailable" : "error",
+            preferencesError: error instanceof Error ? error.message : "Your reminder settings could not sync. Try again." });
+        }
+      })(),
+    ]);
   })();
   loading = operation;
   try { await operation; } finally {
@@ -116,16 +161,19 @@ async function savePreferences(value: LearningPreferenceInput): Promise<boolean>
   const account = readAccount();
   if (!account.user || account.status !== "ready" || getProgressAccount() !== account.user.id || state.saving) return false;
   const owner = account.user.id, started = generation;
-  publish({ saving: true, error: null });
+  publishFeatures({ saving: true, preferencesError: null });
   try {
     const result = await request("learning-preferences", owner, { method: "PUT", body: JSON.stringify(value) });
     if (!owns(owner, started)) return false;
     revision++;
-    publish({ preferences: preferencesValue(result.preferences), saving: false });
-    await refreshLearningHabits();
+    publishFeatures({ preferences: preferencesValue(result.preferences), preferencesStatus: "ready", preferencesError: null, saving: false });
+    // The confirmed preference write is complete; a slow streak refresh must
+    // not keep its caller waiting to finish the reminder toggle.
+    void refreshLearningHabits();
     return owns(owner, started);
   } catch (error) {
-    if (owns(owner, started)) publish({ saving: false, error: error instanceof Error ? error.message : "Your reminder settings could not save. Try again." });
+    if (owns(owner, started)) publishFeatures({ saving: false, preferencesStatus: error instanceof HabitsUnavailable ? "unavailable" : "error",
+      preferencesError: error instanceof Error ? error.message : "Your reminder settings could not save. Try again." });
     return false;
   }
 }
@@ -142,11 +190,12 @@ async function drain() {
         if (!owns(item.account, started)) return;
         if (pending[0] === item) pending.shift();
         revision++;
-        publish({ ready: true, status: "ready", streak: streakValue(result.streak), error: null });
+        publishFeatures({ streak: streakValue(result.streak), streakStatus: "ready", streakError: null });
         // First activity can set the previously unset time zone. Read that choice back.
         if (!state.preferences?.timezoneSet) void refreshLearningHabits();
       } catch (error) {
-        if (owns(item.account, started)) publish({ status: error instanceof HabitsUnavailable ? "unavailable" : "error", error: error instanceof HabitsUnavailable ? error.message : "Your learning activity has not synced for your streak yet. Keep this tab open while it retries." });
+        if (owns(item.account, started)) publishFeatures({ streakStatus: error instanceof HabitsUnavailable ? "unavailable" : "error",
+          streakError: error instanceof HabitsUnavailable ? error.message : "Your learning activity has not synced for your streak yet. Keep this tab open while it retries." });
         return;
       }
     }

@@ -21,11 +21,11 @@ function CalendarMark() {
 }
 
 export function LearningStreak({ compact = false }: { compact?: boolean }) {
-  const { ready, accountId, status, error, streak, refresh } = useLearningHabits();
+  const { accountId, streakStatus: status, streakError: error, streak, refresh } = useLearningHabits();
   if (compact) {
     if (!accountId) return null;
     if (status === "error" || status === "unavailable") return <Link href="/account#learning-streak" className={styles.compact}>Learning days unavailable</Link>;
-    if (!ready || !streak) return <Link href="/account#learning-streak" className={styles.compact}>Learning days…</Link>;
+    if (!streak) return <Link href="/account#learning-streak" className={styles.compact}>Learning days…</Link>;
     const todayStatus = streak.activeToday ? "Activity recorded today." : "No activity recorded today.";
     return <Link href="/account#learning-streak" className={styles.compact} data-testid="learning-streak-compact" aria-label={`${number.format(streak.currentDays)} ${streak.currentDays === 1 ? "day" : "days"} in a row. ${todayStatus} Open your learning days.`} title={todayStatus}><CalendarMark /><span><strong>{number.format(streak.currentDays)}</strong> {streak.currentDays === 1 ? "day" : "days"} in a row</span></Link>;
   }
@@ -33,13 +33,12 @@ export function LearningStreak({ compact = false }: { compact?: boolean }) {
   const days = streak?.recentDays.slice(-14) ?? [];
   const firstDate = days.length ? calendarDate(days[0].date) : null;
   const lastDate = days.length ? calendarDate(days[days.length - 1].date) : null;
-  const lastActiveDate = streak?.lastActiveDate ? calendarDate(streak.lastActiveDate) : null;
 
   return <section id="learning-streak" aria-labelledby="learning-streak-title" className={`journal-panel ${styles.card}`} data-testid="learning-streak">
-    <div className={styles.heading}><CalendarMark /><h2 id="learning-streak-title">Your learning streak</h2></div>
-    {!accountId ? <p className={styles.copy}>Sign in to keep a record of your learning days. Days are recorded as you work through activities.</p>
+    <div className={styles.heading}><CalendarMark /><h2 id="learning-streak-title">Learning streak</h2></div>
+    {!accountId ? <p className={styles.copy}>Sign in to save your streak.</p>
       : status === "error" || status === "unavailable" ? <div className={styles.unavailable}><p role="status">{error ?? "Your learning days could not be loaded just now."}</p><button type="button" className={styles.secondary} onClick={() => { void refresh(); }}>Try again</button></div>
-        : !ready || !streak ? <p role="status" className={styles.copy}>Opening your learning days…</p>
+        : !streak ? <p role="status" className={styles.copy}>Loading streak…</p>
           : <>
             <dl className={styles.streakCounts}><div><dt>Current streak</dt><dd><strong>{number.format(streak.currentDays)}</strong> {streak.currentDays === 1 ? "day" : "days"}</dd></div><div><dt>Best streak</dt><dd><strong>{number.format(streak.longestDays)}</strong> {streak.longestDays === 1 ? "day" : "days"}</dd></div></dl>
             <p className={styles.todayState}>{streak.activeToday ? <><span aria-hidden="true">✓ </span>Activity recorded today.</> : "No activity recorded today."}</p>
@@ -54,8 +53,6 @@ export function LearningStreak({ compact = false }: { compact?: boolean }) {
               })}</ol>
               <p className={styles.legend}><span><span aria-hidden="true">✓ </span>Activity recorded</span><span><span aria-hidden="true">· </span>No recorded activity</span></p>
             </div>}
-            <p className={styles.copy}>{lastActiveDate ? `Last recorded day: ${fullDate.format(lastActiveDate)}.` : "Your first recorded day will appear here."} <span className={styles.zone}>Time zone: {streak.timezone}.</span></p>
-            <p className={styles.note}>Learning days are recorded as you go. Earlier saved progress does not add past dates.</p>
           </>}
   </section>;
 }
